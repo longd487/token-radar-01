@@ -86,7 +86,14 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
+
+/** Which part of the board a row sits in. 'watchlist' is the snapshot's own list (the
+ *  coverage gate); 'early' is below the floor; 'above-floor' clears the floor and records
+ *  no token but is not on the watchlist — the house rule left it out, most plausibly as a
+ *  sub-protocol of a parent whose token already trades, so it is labelled, never passed
+ *  off as an independent launch candidate. */
+export type Cohort = 'watchlist' | 'early' | 'above-floor';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -115,6 +122,7 @@ export interface BoardRow {
   gecko_id: string | null;
   symbol: string | null;
   token_status: 'pre-token';
+  cohort: Cohort;
   age_days: number | null;
   implied_value_usd: number;
   model: {
@@ -141,6 +149,7 @@ export interface RadarRow {
   mcap_usd: number | null;
   listed_at: string | null;
   age_days: number | null;
+  cohort: Cohort;
   implied_value_usd: number;
   implied_fdv_usd: number;
   launch_probability: number;
@@ -170,6 +179,7 @@ export interface RadarData {
   watchlist_size: number;
   board_size: number;
   early_size: number;
+  above_floor_size: number;
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
@@ -331,18 +341,19 @@ export interface BoardSummary {
   watchlist_size: number;
   board_size: number;
   early_size: number;
+  above_floor_size: number;
   live_size: number;
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const index = bySlug(snapshot.protocols);
-  const chosen = new Map<string, SnapshotProtocol>();
+  const chosen = new Map<string, { p: SnapshotProtocol; cohort: Cohort }>();
   // The watchlist is the floor: every slug, even one the snapshot no longer carries (it cannot, but the
   // board's coverage is the gate's row and is never gambled on a missing record).
   for (const slug of snapshot.watchlist) {
     const p = index.get(slug);
-    if (p !== undefined) chosen.set(slug, p);
+    if (p !== undefined) chosen.set(slug, { p, cohort: 'watchlist' });
   }
   // The early radar: pre-token protocols below the watchlist floor, by TVL, capped. Never a replacement
   // for a watchlist row: a chosen protocol stays chosen.
@@ -350,12 +361,20 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
     .slice(0, EARLY_ROWS);
-  for (const p of early) chosen.set(p.slug, p);
+  for (const p of early) chosen.set(p.slug, { p, cohort: 'early' });
+  // Above the floor but off the watchlist: records no token and passes the same rankable
+  // rule, yet the house list left it out. Ranked for completeness and labelled
+  // 'above-floor' everywhere, because it is most plausibly a sub-protocol of a parent
+  // whose token already trades, not an independent launch.
+  const aboveFloor = snapshot.protocols.filter(
+    (p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd >= snapshot.floor_usd,
+  );
+  for (const p of aboveFloor) chosen.set(p.slug, { p, cohort: 'above-floor' });
 
   const calib = calibrate(snapshot, model);
-  const scored = [...chosen.values()].map((p) => {
+  const scored = [...chosen.values()].map(({ p, cohort }) => {
     const v = calibratedImplied(p, snapshot.as_of, model, calib);
-    return { p, ...v };
+    return { p, cohort, ...v };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -371,6 +390,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     gecko_id: s.p.gecko_id,
     symbol: s.p.symbol,
     token_status: 'pre-token',
+    cohort: s.cohort,
     age_days: s.age,
     implied_value_usd: s.implied,
     model: {
@@ -382,7 +402,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       launch_probability: round4(s.prior),
       implied_fdv_usd: s.fdv,
     },
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
+    farm_steps: farmSteps(s.p, s.age, s.cohort).map(stepText),
   }));
 }
 
@@ -438,12 +458,23 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
  * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
  * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
  */
-export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
+export function farmSteps(p: SnapshotProtocol, age: number | null, cohort: Cohort = 'watchlist'): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const action = actionFor(p, capital, chain);
+  const caution: FarmStep[] =
+    cohort === 'above-floor'
+      ? [
+          {
+            text: `Check first whether ${p.name} is a sub-protocol of a parent whose token already trades: it clears the watchlist floor yet is not on the watchlist, so any reward may accrue to the parent token, not a new launch.`,
+            cost: 'nothing but the check',
+            time: '10 minutes',
+          },
+        ]
+      : [];
   return [
+    ...caution,
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
       cost: 'under $3 of gas for the first transaction',
@@ -507,6 +538,7 @@ export function radarRow(row: BoardRow): RadarRow {
     mcap_usd: row.mcap_usd,
     listed_at: row.listed_at,
     age_days: row.age_days,
+    cohort: row.cohort,
     implied_value_usd: row.implied_value_usd,
     implied_fdv_usd: row.model.implied_fdv_usd,
     launch_probability: row.model.launch_probability,
@@ -520,7 +552,8 @@ export function radarRow(row: BoardRow): RadarRow {
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
-  const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const early = board.filter((r) => r.cohort === 'early').length;
+  const aboveFloor = board.filter((r) => r.cohort === 'above-floor').length;
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -530,6 +563,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
+    above_floor_size: aboveFloor,
     live_size: live.length,
     rows: board.map(radarRow),
     live,
@@ -585,6 +619,15 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   const slugs = new Set(board.map((r) => r.slug));
   const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
   if (missing.length > 0) return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
+  // Cohort labels must agree with the snapshot: watchlist rows are exactly its list,
+  // above-floor rows clear the floor without being on it, early rows sit below it.
+  const watch = new Set(snapshot.watchlist);
+  for (const r of board) {
+    if (r.cohort === 'watchlist' && !watch.has(r.slug)) return `${r.slug} is labelled watchlist but is not on the snapshot's list`;
+    if (r.cohort !== 'watchlist' && watch.has(r.slug)) return `${r.slug} is on the watchlist but labelled ${r.cohort}`;
+    if (r.cohort === 'above-floor' && r.tvl_usd < snapshot.floor_usd) return `${r.slug} is labelled above-floor below the floor`;
+    if (r.cohort === 'early' && r.tvl_usd >= snapshot.floor_usd) return `${r.slug} is labelled early at or above the floor`;
+  }
   const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
   for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;
   for (let i = 1; i < board.length; i++) if (board[i]!.implied_value_usd > board[i - 1]!.implied_value_usd) return `row ${i + 1} outranks row ${i} on implied value`;
