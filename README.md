@@ -11,7 +11,7 @@ protocols still record no token, and ranks them by what their launch would
 be worth — then hands in a web dashboard with the board, a detail view for
 every protocol, and the steps to farm it.
 
-## The model (radar-2)
+## The model (radar-3)
 
 Each pre-token protocol is ranked by its **expected launch value**:
 
@@ -38,8 +38,17 @@ is hardcoded per protocol:
   Risk Curators sit at 1/35 live in this snapshot while Lending sits near
   half: the same TVL is not the same launch.
 
-The board covers the snapshot's whole 40-protocol watchlist and adds 138
-early rows below the $50M floor, for 178 rows. Live-token protocols are
+The board covers the snapshot's whole 40-protocol watchlist, adds 138
+early rows below the $50M floor, and adds the 20 protocols that clear the
+floor and record no token yet sit off the watchlist — 198 rows. Those 20
+carry an `above-floor` cohort label in `board.json`, their own badge and
+scope filter in the dashboard, and a farm plan that starts by checking
+whether they are sub-protocols of a parent whose token already trades
+(the likeliest reason the house rule left them out): they are ranked for
+completeness, never passed off as independent launch candidates. Their
+expected values are conditional on an independent launch that may never
+come, and the dashboard's methodology panel says so where a reader meets
+them. Live-token protocols are
 kept apart and shown with their market values as reported, never mixed
 into the ranked board. A protocol "records no token" in the snapshot's
 sense — the record is not proof it has none.
