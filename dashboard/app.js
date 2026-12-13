@@ -66,7 +66,7 @@
         r.tvl_usd, r.change_7d, r.age_days,
         r.category_multiple, r.growth_multiplier, r.maturity_multiplier,
         r.implied_fdv_usd, r.launch_probability, r.implied_value_usd,
-        isWatchlist(r) ? 'watchlist' : 'early'
+        r.cohort || (isWatchlist(r) ? 'watchlist' : 'early')
       ].map(csvCell).join(','));
     });
     return lines.join('\n') + '\n';
@@ -195,20 +195,24 @@
     var chain = chainOf(p);
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
-    return [
+    var caution = p.cohort === 'above-floor' ? [{ text: 'Check first whether ' + p.name + ' is a sub-protocol of a parent whose token already trades: it clears the watchlist floor yet is not on the watchlist, so any reward may accrue to the parent token, not a new launch.', cost: 'nothing but the check', time: '10 minutes' }] : [];
+    return caution.concat([
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
       { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
       { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
       { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
       { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' }
-    ].map(stepText);
+    ]).map(stepText);
   }
 
-  // The watchlist is the floor: every pre-token protocol at or above floor_usd. All board
-  // rows are pre-token, so a row is on the watchlist exactly when its TVL clears the
-  // floor (40 rows; verified against the snapshot's own watchlist).
-  function isWatchlist(r) { return r.tvl_usd >= DATA.floor_usd; }
+  // Three cohorts, named by the model in data.js: the snapshot's watchlist (the floor,
+  // 40 rows), early rows below the floor, and above-floor rows that clear the floor and
+  // record no token yet are not on the watchlist -- most plausibly sub-protocols of a
+  // parent whose token already trades, so they carry their own badge and scope.
+  function cohortOf(r) { return r.cohort || (r.tvl_usd >= DATA.floor_usd ? 'watchlist' : 'early'); }
+  function isWatchlist(r) { return cohortOf(r) === 'watchlist'; }
+  function cohortLabel(r) { var c = cohortOf(r); return c === 'watchlist' ? 'Watchlist' : c === 'above-floor' ? 'Above floor, off watchlist' : 'Early'; }
 
   function readHash() {
     // The hash is the whole state: reset to defaults first, then apply what it
@@ -229,7 +233,7 @@
     if (params.get('q')) state.q = params.get('q');
     if (params.get('category')) state.category = params.get('category');
     if (params.get('chain')) state.chain = params.get('chain');
-    if (params.get('scope') === 'watchlist' || params.get('scope') === 'early' || params.get('scope') === 'all') state.scope = params.get('scope');
+    if (params.get('scope') === 'watchlist' || params.get('scope') === 'early' || params.get('scope') === 'above-floor' || params.get('scope') === 'all') state.scope = params.get('scope');
     if (params.get('mintvl')) state.minTvl = Number(params.get('mintvl')) || 0;
     if (params.get('tab') === 'live' || params.get('tab') === 'pre-token') state.tab = params.get('tab');
     if (params.get('sort')) state.sort = params.get('sort');
@@ -257,8 +261,7 @@
     return DATA.rows.filter(function (r) {
       if (state.category !== 'all' && r.category !== state.category) return false;
       if (state.chain !== 'all' && (r.chains || []).indexOf(state.chain) < 0) return false;
-      if (state.scope === 'watchlist' && !isWatchlist(r)) return false;
-      if (state.scope === 'early' && isWatchlist(r)) return false;
+      if (state.scope !== 'all' && cohortOf(r) !== state.scope) return false;
       if (r.tvl_usd < state.minTvl) return false;
       if (!q) return true;
       var hay = [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase();
@@ -298,12 +301,13 @@
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', { text: 'Pre-token protocols, ranked by expected launch value' }),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least ' + fmtUsd(DATA.floor_usd) + ' of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Expected value is a model estimate, not a price.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least ' + fmtUsd(DATA.floor_usd) + ' of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor, and ' + (DATA.above_floor_size || 0) + ' above-floor rows clear the floor yet sit off the watchlist -- labelled as such, most plausibly sub-protocols of parents whose tokens already trade. Expected value is a model estimate, not a price.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
         el('div', { class: 'fact' }, el('span', { text: 'Pre-token rows scored' }), el('b', { text: String(DATA.board_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(DATA.early_size) })),
+        el('div', { class: 'fact' }, el('span', { text: 'Above floor, off watchlist' }), el('b', { text: String(DATA.above_floor_size || 0) })),
         el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) }))
       )
     );
@@ -340,7 +344,7 @@
       el('div', { class: 'field' }, el('label', { for: 'category', text: 'Category' }), catSelect),
       el('div', { class: 'field' }, el('label', { for: 'chain', text: 'Chain' }), chainSelect),
       el('div', { class: 'field' }, el('label', { for: 'mintvl', text: 'Minimum TVL' }), tvlSelect),
-      el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Scope' }), el('div', { class: 'tabs' }, scopeBtn('all', 'All'), scopeBtn('watchlist', 'Watchlist'), scopeBtn('early', 'Early'))),
+      el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Scope' }), el('div', { class: 'tabs' }, scopeBtn('all', 'All'), scopeBtn('watchlist', 'Watchlist'), scopeBtn('early', 'Early'), scopeBtn('above-floor', 'Above floor'))),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, tabBtn('pre-token', 'Pre-token'), tabBtn('live', 'Live token'))),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Take it with you' }),
         el('div', { class: 'actions' },
@@ -393,7 +397,7 @@
           el('b', { text: r.name }),
           el('div', { class: 'row-tags' },
             el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + chainLabel(r) }),
-            el('span', { class: isWatchlist(r) ? 'badge' : 'badge early', text: isWatchlist(r) ? 'Watchlist' : 'Early' })
+            el('span', { class: cohortOf(r) === 'watchlist' ? 'badge' : cohortOf(r) === 'above-floor' ? 'badge above' : 'badge early', text: cohortLabel(r) })
           )
         )),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
@@ -463,7 +467,7 @@
       el('ol', null,
         el('li', { text: 'The multiple and the launch prior are calibrated from this snapshot at run time: a category\u2019s multiple is the median market-cap/TVL of its live-token protocols, shrunk toward the global median; a category\u2019s prior is its tokenisation rate, shrunk toward the global rate. The same function scores every row and no protocol is special-cased.' }),
         el('li', { text: 'Growth is a protocol\u2019s 7-day TVL change measured against its own category\u2019s median, so a rising tide does not lift every row. Maturity saturates with age, so an old protocol gains less from each extra year without a token.' }),
-        el('li', { text: 'The watchlist is the $50M TVL floor; the early radar adds pre-token protocols below it. Live-token protocols are set aside with their market caps as reported, never ranked.' }),
+        el('li', { text: 'The watchlist is the $50M TVL floor; the early radar adds pre-token protocols below it. Rows above the floor but off the watchlist are ranked too and labelled: the house rule left them out, most plausibly as sub-protocols of a parent whose token already trades, so read their expected value as conditional on an independent launch that may never come. Live-token protocols are set aside with their market caps as reported, never ranked.' }),
         el('li', { text: 'Stablecoin-pegged protocols are ranked by the same formula, though their token economics differ from other categories \u2014 read their expected values with that in mind.' }),
         el('li', { text: 'An expected value estimates what a launch would be worth if the protocol\u2019s record stayed as it is. It is not a price, and it does not predict whether or when a token launches.' })
       )
@@ -484,7 +488,7 @@
     var gap = Math.abs(rec.expected - row.implied_value_usd) / row.implied_value_usd * 100;
     dialog.appendChild(el('div', { class: 'detail-head' },
       el('div', null,
-        el('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size + ' \u00b7 ' + (isWatchlist(row) ? 'Watchlist' : 'Early radar') }),
+        el('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size + ' \u00b7 ' + cohortLabel(row) }),
         el('h2', { id: 'detail-title', text: row.name }),
         el('p', { class: 'sub', text: (row.category || 'Other') + ' on ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') })
       ),
@@ -505,6 +509,9 @@
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the page recomputes this row from the four legs as ' + fmtUsd(rec.expected) + ', ' + gap.toFixed(2) + '% from the ' + fmtUsd(row.implied_value_usd) + ' board.json carries \u2014 the gap is the stored multipliers being rounded to 4 decimals. This is an estimate, not a price.' })
     ));
+    if (cohortOf(row) === 'above-floor') {
+      dialog.appendChild(el('p', { class: 'sub', text: 'Above the floor but off the watchlist: the house rule left this protocol out, most plausibly as a sub-protocol of a parent whose token already trades. Its expected value is conditional on an independent launch that may never come; the farm plan starts with that check.' }));
+    }
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
       el('ol', { class: 'steps' }, steps.map(function (s) {
